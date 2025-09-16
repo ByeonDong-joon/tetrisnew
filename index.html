@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>🎮 Tetris 1~2인용</title>
+  <style>
+    body {
+      margin: 0; padding: 0;
+      background: #fafafa;
+      font-family: 'Nanum Gothic', sans-serif;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      height: 100vh;
+    }
+    #modeSelect {
+      margin-bottom: 1rem;
+    }
+    #modeSelect button {
+      margin: 0 .5rem;
+      padding: .8rem 1.2rem;
+      font-size: 1rem;
+      border: none;
+      border-radius: 6px;
+      background: #42a5f5;
+      color: white;
+      cursor: pointer;
+      transition: background .2s;
+    }
+    #modeSelect button:hover { background: #1e88e5; }
+
+    #leaderboard {
+      margin-bottom: 1rem;
+      text-align: center;
+    }
+    #leaderboard h3 { margin: 0 0 .5rem; color: #2e7d32; }
+    #leaderboard ol {
+      list-style: decimal;
+      padding-left: 1.2rem;
+      margin: 0;
+      font-weight: 500;
+    }
+
+    #games { display: flex; gap: 1rem; }
+    .game-container {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+    }
+    .info {
+      margin-bottom: .5rem;
+      font-size: 1.1rem;
+    }
+    .info span { font-weight: bold; color: #1565c0; }
+    canvas {
+      background: #e3f2fd;
+      border-radius: 4px;
+      image-rendering: pixelated;
+      margin-bottom: .5rem;
+    }
+    #preview1, #preview2 {
+      width: 80px; height: 80px;
+      background: #fafafa;
+      border: 1px solid #ccc;
+      image-rendering: pixelated;
+    }
+  </style>
+</head>
+<body>
+  <div id="modeSelect">
+    <button id="oneBtn">1인용 플레이</button>
+    <button id="twoBtn">2인용 플레이</button>
+  </div>
+
+  <div id="leaderboard">
+    <h3>최고 기록 (Top 5)</h3>
+    <ol id="boardList"></ol>
+  </div>
+
+  <div id="games">
+    <div class="game-container" id="player1">
+      <div class="info">플레이어1 점수: <span id="score1">0</span></div>
+      <canvas id="preview1" width="80" height="80"></canvas>
+      <canvas id="gameCanvas1" width="300" height="600"></canvas>
+    </div>
+    <div class="game-container" id="player2">
+      <div class="info">플레이어2 점수: <span id="score2">0</span></div>
+      <canvas id="preview2" width="80" height="80"></canvas>
+      <canvas id="gameCanvas2" width="300" height="600"></canvas>
+    </div>
+  </div>
+
+  <script>
+    // 로컬스토리지에서 리더보드 불러와 UI 업데이트
+    function updateLeaderboardUI() {
+      const raw = localStorage.getItem('tetrisLeaderboard') || '[]';
+      const lb = JSON.parse(raw);
+      // 점수 내림차순
+      lb.sort((a, b) => b.score - a.score);
+      const ol = document.getElementById('boardList');
+      ol.innerHTML = lb.slice(0,5)
+        .map(entry => `<li>${entry.score}점 (${entry.player})</li>`)
+        .join('');
+    }
+    updateLeaderboardUI();
+
+    const pieces = [
+      [[1,1,1,1]],[[1,1],[1,1]],[[0,1,0],[1,1,1]],
+      [[0,1,1],[1,1,0]],[[1,1,0],[0,1,1]],
+      [[1,0,0],[1,1,1]],[[0,0,1],[1,1,1]]
+    ];
+
+    class Tetris {
+      constructor(canvasEl, previewEl, scoreEl, controls, label) {
+        this.ctx = canvasEl.getContext('2d');
+        this.previewCtx = previewEl.getContext('2d');
+        this.scoreEl = scoreEl;
+        this.controls = controls;
+        this.label = label; // '1p' or '2p'
+        this.rows = 20; this.cols = 10; this.blockSize = 30;
+        this.gameOver = false;
+        this._bindKeys();
+        this.init();
+        this.speedInterval = setInterval(() => {
+          this.dropInterval = Math.max(100, this.dropInterval * 0.8);
+        }, 20000);
+      }
+
+      init() {
+        this.board = Array.from({length:this.rows}, () => Array(this.cols).fill(0));
+        this.score = 0;
+        this.scoreEl.textContent = this.score;
+        this.dropInterval = 1000;
+        this.lastTime = 0;
+        this.gameOver = false;
+        this._spawn();
+        requestAnimationFrame(this._update.bind(this));
+      }
+
+      _spawn() {
+        this.current = this.next || this._randomPiece();
+        this.next = this._randomPiece();
+        this.x = Math.floor((this.cols - this.current[0].length) / 2);
+        this.y = 0;
+        if (this._collision()) this._handleGameOver();
+        else this._drawPreview();
+      }
+
+      _randomPiece() {
+        return pieces[Math.floor(Math.random() * pieces.length)];
+      }
+
+      _collision(dx=0, dy=0, piece=this.current) {
+        return piece.some((row,r) => row.some((v,c) => v && (
+          this.x+c+dx<0 || this.x+c+dx>=this.cols || this.y+r+dy>=this.rows ||
+          (this.y+r+dy>=0 && this.board[this.y+r+dy][this.x+c])
+        )));
+      }
+
+      _rotate(p) {
+        const N=p.length, M=p[0].length;
+        const res = Array.from({length:M}, ()=>Array(N).fill(0));
+        p.forEach((row,r)=>row.forEach((v,c)=>res[c][N-1-r]=v));
+        return res;
+      }
+
+      _merge() {
+        this.current.forEach((row,r)=>row.forEach((v,c)=>{
+          if (v && this.y+r>=0) this.board[this.y+r][this.x+c]=1;
+        }));
+      }
+
+      _clearLines() {
+        let count=0;
+        for (let r=this.rows-1; r>=0; r--) {
+          if (this.board[r].every(v=>v)) {
+            this.board.splice(r,1);
+            this.board.unshift(Array(this.cols).fill(0));
+            count++; r++;
+          }
+        }
+        if (count) {
+          const weights={1:10,2:30,3:60,4:100};
+          this.score += weights[count]||0;
+          this.scoreEl.textContent = this.score;
+        }
+      }
+
+      _hardDrop() {
+        while (!this._collision(0,1)) this.y++;
+        this._merge(); this._clearLines(); this._spawn();
+      }
+
+      _draw() {
+        const ctx=this.ctx, bs=this.blockSize;
+        ctx.clearRect(0,0,this.cols*bs,this.rows*bs);
+        this.board.forEach((row,r)=>row.forEach((v,c)=>{
+          if (v) { ctx.fillStyle='#42a5f5'; ctx.fillRect(c*bs,r*bs,bs,bs);
+            ctx.strokeStyle='#1565c0'; ctx.strokeRect(c*bs,r*bs,bs,bs); }
+        }));
+        this.current.forEach((row,r)=>row.forEach((v,c)=>{
+          if (v) { ctx.fillStyle='#ff8a65'; ctx.fillRect((this.x+c)*bs,(this.y+r)*bs,bs,bs);
+            ctx.strokeStyle='#bf360c'; ctx.strokeRect((this.x+c)*bs,(this.y+r)*bs,bs,bs); }
+        }));
+      }
+
+      _drawPreview() {
+        const ctx=this.previewCtx;
+        const size=this.previewCtx.canvas.width/4;
+        ctx.clearRect(0,0,this.previewCtx.canvas.width,this.previewCtx.canvas.height);
+        this.next.forEach((row,r)=>row.forEach((v,c)=>{
+          if (v) {
+            ctx.fillStyle='#ff8a65'; ctx.fillRect(c*size,r*size,size,size);
+            ctx.strokeStyle='#bf360c'; ctx.strokeRect(c*size,r*size,size,size);
+          }
+        }));
+      }
+
+      _handleGameOver() {
+        if (this.gameOver) return;
+        this.gameOver = true;
+        // 리더보드 저장
+        const raw = localStorage.getItem('tetrisLeaderboard') || '[]';
+        const lb = JSON.parse(raw);
+        lb.push({score:this.score, player:this.label});
+        // 정렬 및 상위 5개
+        lb.sort((a,b)=>b.score - a.score);
+        localStorage.setItem('tetrisLeaderboard', JSON.stringify(lb.slice(0,5)));
+        updateLeaderboardUI();
+        setTimeout(() => alert('다시 시작합니다'), 50);
+      }
+
+      _update(time=0) {
+        if (this.gameOver) return;
+        const delta = time - this.lastTime;
+        if (delta > this.dropInterval) {
+          if (!this._collision(0,1)) this.y++;
+          else { this._merge(); this._clearLines(); this._spawn(); }
+          this.lastTime = time;
+        }
+        this._draw();
+        requestAnimationFrame(this._update.bind(this));
+      }
+
+      _bindKeys() {
+        document.addEventListener('keydown', e => {
+          if (this.gameOver) {
+            if (e.key === this.controls.restart) this.init();
+            return;
+          }
+          const k=e.key;
+          if (k===this.controls.left && !this._collision(-1,0)) this.x--;
+          else if (k===this.controls.right && !this._collision(1,0)) this.x++;
+          else if (k===this.controls.down && !this._collision(0,1)) this.y++;
+          else if (k===this.controls.rotate) { e.preventDefault(); const np=this._rotate(this.current); if (!this._collision(0,0,np)) this.current=np; }
+          else if (k===this.controls.hardDrop) { e.preventDefault(); this._hardDrop(); }
+        });
+      }
+    }
+
+    // 모드 선택 및 인스턴스 생성
+    const oneBtn=document.getElementById('oneBtn');
+    const twoBtn=document.getElementById('twoBtn');
+    const modeSelect=document.getElementById('modeSelect');
+    const player1=document.getElementById('player1');
+    const player2=document.getElementById('player2');
+
+    oneBtn.addEventListener('click', ()=>{
+      modeSelect.style.display='none'; player1.style.display='flex';
+      new Tetris(
+        document.getElementById('gameCanvas1'),
+        document.getElementById('preview1'),
+        document.getElementById('score1'),
+        {left:'a',right:'d',down:'s',rotate:'w',hardDrop:'Tab',restart:'Tab'},
+        '1p'
+      );
+    });
+
+    twoBtn.addEventListener('click', ()=>{
+      modeSelect.style.display='none'; player1.style.display='flex'; player2.style.display='flex';
+      new Tetris(
+        document.getElementById('gameCanvas1'),
+        document.getElementById('preview1'),
+        document.getElementById('score1'),
+        {left:'a',right:'d',down:'s',rotate:'w',hardDrop:'Tab',restart:'Tab'},
+        '1p'
+      );
+      new Tetris(
+        document.getElementById('gameCanvas2'),
+        document.getElementById('preview2'),
+        document.getElementById('score2'),
+        {left:'ArrowLeft',right:'ArrowRight',down:'ArrowDown',rotate:'ArrowUp',hardDrop:'Enter',restart:'Enter'},
+        '2p'
+      );
+    });
+  </script>
+</body>
+</html>
